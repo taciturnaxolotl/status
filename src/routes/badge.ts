@@ -67,7 +67,7 @@ interface StyleOpts {
 }
 
 function parseStyleOpts(url: URL, status: string): StyleOpts {
-	const colorA = parseColor(url.searchParams.get("colorA")) ?? "#555";
+	const colorA = parseColor(url.searchParams.get("colorA")) ?? "#555555";
 	const colorB =
 		parseColor(url.searchParams.get("colorB")) ??
 		COLORS[status] ??
@@ -84,8 +84,9 @@ function parseStyleOpts(url: URL, status: string): StyleOpts {
 }
 
 function parseColor(s: string | null): string | undefined {
-	if (!s) return undefined;
-	return s.startsWith("#") ? s : `#${s}`;
+	const hex = s?.replace(/^#/, "");
+	if (!hex || !/^([0-9a-f]{3}|[0-9a-f]{6})$/i.test(hex)) return undefined;
+	return `#${hex.length === 3 ? hex.replace(/./g, "$&$&") : hex}`;
 }
 
 function renderBadge(data: BadgeData, opts: StyleOpts): string {
@@ -150,7 +151,7 @@ function renderForTheBadge(
 }
 
 function esc(s: string): string {
-	return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+	return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 function worstStatus(statuses: string[]): string {
