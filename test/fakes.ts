@@ -10,13 +10,14 @@ export function fakeEnv() {
 	const reads: string[] = [];
 	const statement = (sql: string, args: unknown[] = []) => ({
 		bind: (...next: unknown[]) => statement(sql, next),
-		run: async () => sqlite.query(sql).run(...(args as [])),
+		run: async () => ({ results: sqlite.query(sql).all(...(args as [])) }),
 		all: async () => {
 			reads.push(`${sql.replace(/\s+/g, " ")} ${JSON.stringify(args)}`);
 			return { results: sqlite.query(sql).all(...(args as [])) };
 		},
 	});
 	const kv = new Map<string, string>();
+	const emails: { subject: string; text: string }[] = [];
 	const env = {
 		DB: {
 			prepare: (sql: string) => statement(sql),
@@ -26,7 +27,10 @@ export function fakeEnv() {
 			get: async (key: string) => (kv.has(key) ? JSON.parse(kv.get(key)!) : null),
 			put: async (key: string, value: string) => void kv.set(key, value),
 		},
+		EMAIL: { send: async (mail: { subject: string; text: string }) => void emails.push(mail) },
 		TAILSCALE_API_KEY: "tskey",
+		ALERT_EMAIL: "me@example.com",
+		REPORT_TOKEN: "secret",
 	} as unknown as Env;
-	return { env, sqlite, kv, reads };
+	return { env, sqlite, kv, reads, emails };
 }

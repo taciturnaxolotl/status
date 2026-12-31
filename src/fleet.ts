@@ -88,7 +88,8 @@ export function getFleet(snapshot: Snapshot): Fleet {
 			};
 		});
 		const monitored = services.filter((s) => s.monitored);
-		const online = snapshot.online[name] ?? true;
+		// Tailscale can call a server offline while its sites still answer.
+		const online = (snapshot.online[name] ?? true) || monitored.some((s) => !isDown(s.status) && s.status !== "unknown");
 		return {
 			name,
 			hostname: machine.hostname,
@@ -110,4 +111,45 @@ export function getFleet(snapshot: Snapshot): Fleet {
 	else if (hosts.some((m) => m.status !== "up" && m.status !== "unknown")) grade = "degraded";
 
 	return { grade, uptime: uptime(days), days, machines };
+}
+
+export interface Problem {
+	kind: "host" | "service";
+	name: string;
+	what: string;
+	detail: string;
+	grade: "degraded" | "down";
+	since: number | null;
+}
+
+const TROUBLE: Record<Exclude<Status, "up" | "unknown">, string> = {
+	down: "is down",
+	timeout: "is timing out",
+	degraded: "is slow or erroring",
+	misconfigured: "is refusing its health check",
+};
+
+/** Everything broken, where a whole host counts once instead of once per service. */
+export function problems(machines: MachineView[]): Problem[] {
+	return machines.flatMap((m): Problem[] => {
+		const monitored = m.services.filter((s) => s.monitored);
+		if (monitored.length === 0) return [];
+		if (m.status === "down") {
+			const what = m.online ? "is not responding" : "is offline";
+			const detail = monitored.map((s) => s.name).join(", ");
+			return [{ kind: "host", name: m.name, what, detail, grade: "down", since: null }];
+		}
+		return monitored.flatMap((s): Problem[] => {
+			if (s.status === "up" || s.status === "unknown") return [];
+			const down = isDown(s.status);
+			return [{
+				kind: "service",
+				name: s.name,
+				what: TROUBLE[s.status],
+				detail: s.url,
+				grade: down ? "down" : "degraded",
+				since: down ? s.changed_at : null,
+			}];
+		});
+	});
 }

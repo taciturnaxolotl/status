@@ -90,6 +90,17 @@ Hourly uptime buckets for a service. Optional `?window=<days>` param (default: 9
 
 **Status values:** `up` · `degraded` · `down` · `partial` · `timeout` · `misconfigured` · `unknown`
 
+## Alerts
+
+You can add emails for a few events and there is an api!
+
+```
+POST /api/report
+Authorization: Bearer $REPORT_TOKEN
+
+{ "host": "prattle", "problems": [{ "unit": "restic-prune.service", "what": "failed" }] }
+```
+
 ## Badges
 
 ```
@@ -117,6 +128,8 @@ wrangler kv namespace create KV
 # update wrangler.toml with the IDs
 bun run db:migrate:local
 wrangler secret put TAILSCALE_API_KEY
+wrangler secret put REPORT_TOKEN
+wrangler secret put ALERT_EMAIL # a verified Email Routing destination
 bun run dev
 ```
 

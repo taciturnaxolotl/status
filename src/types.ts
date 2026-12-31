@@ -46,5 +46,10 @@ export interface Snapshot {
 export interface Env {
 	DB: D1Database;
 	KV: KVNamespace;
+	EMAIL: SendEmail;
+	/** Must be a verified Email Routing destination, not an address that forwards to one. */
+	ALERT_EMAIL: string;
 	TAILSCALE_API_KEY?: string;
+	/** Shared with the servers that post to /api/report. */
+	REPORT_TOKEN?: string;
 }

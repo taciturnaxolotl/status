@@ -33,7 +33,9 @@ async function probe(health_url: string): Promise<Probe> {
 		// An unread body holds a connection slot, and only the status code matters.
 		res.body?.cancel().catch(() => {});
 
-		if (res.status === 502 || res.status === 504 || res.status < 200 || (res.status >= 300 && res.status < 400)) {
+		// Cloudflare answers 52x and 530 when it gets nothing from the server behind it.
+		const unreachable = res.status === 502 || res.status === 504 || (res.status >= 520 && res.status <= 530);
+		if (unreachable || res.status < 200 || (res.status >= 300 && res.status < 400)) {
 			answered.status = "down";
 		} else if (res.status >= 500) {
 			answered.status = "degraded";

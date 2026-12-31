@@ -1,7 +1,9 @@
+import { sendAlerts } from "./alerts";
 import { pruneHourly, recordChecks } from "./db";
 import { getFleet, type Fleet } from "./fleet";
 import { checkHealth } from "./health";
 import { getManifest } from "./manifest";
+import { handleReport } from "./reports";
 import { handleBadge } from "./routes/badge";
 import { handleFavicon } from "./routes/favicon";
 import { handleIndex } from "./routes/index";
@@ -37,10 +39,12 @@ async function handleRequest(url: URL, env: Env): Promise<Response> {
 
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
+		const url = new URL(request.url);
+		if (request.method === "POST" && url.pathname === "/api/report") return handleReport(request, env);
 		if (request.method !== "GET" && request.method !== "HEAD") {
 			return new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
 		}
-		const response = await handleRequest(new URL(request.url), env);
+		const response = await handleRequest(url, env);
 		response.headers.set("Access-Control-Allow-Origin", "*");
 		return response;
 	},
@@ -56,6 +60,7 @@ export default {
 		const now = nowSeconds();
 		await recordChecks(env.DB, checks, now);
 		await pruneHourly(env.DB, now);
-		await refreshSnapshot(env, manifest, previous);
+		const snapshot = await refreshSnapshot(env, manifest, previous);
+		await sendAlerts(env, snapshot, now);
 	},
 } satisfies ExportedHandler<Env>;
