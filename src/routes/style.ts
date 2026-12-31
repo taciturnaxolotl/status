@@ -36,9 +36,18 @@ export const CSS = `
   .degraded-day { fill: #f39c12; }
   .down-day { fill: #e74c3c; }
   .none-day { fill: #21262d; }
+  .incidents { margin-bottom: 1.5rem; }
+  .incident-banner { padding: 0.5rem 0; border-bottom: 1px solid #21262d; }
+  .incident-banner:last-child { border-bottom: none; }
+  .incident-header { display: flex; align-items: baseline; gap: 0.5rem; flex-wrap: wrap; font-size: 0.8rem; }
+  .incident-time { color: #8b949e; }
   footer { margin-top: auto; padding-top: 1rem; border-top: 1px solid #21262d; font-size: 0.7rem; color: #8b949e; }
   .footer-meta { display: flex; justify-content: space-between; }
   footer a { color: #8b949e; text-decoration: none; }
   footer a:hover { text-decoration: underline; }
+  .history { display: block; width: 90px; height: 8px; border-radius: 2px; margin-right: 0.25rem; }
+  .incident-header .down { color: #e74c3c; }
+  .incident-header .degraded { color: #f39c12; }
   .stale { color: #f39c12; }
+  @media (max-width: 420px) { .history { width: 45px; } }
 `;

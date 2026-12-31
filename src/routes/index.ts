@@ -1,10 +1,17 @@
-import { dayGrade, LABELS, uptime, type Fleet, type ServiceView } from "../fleet";
+import { dayGrade, isDown, LABELS, uptime, type Fleet, type MachineView, type ServiceView } from "../fleet";
 import { esc } from "../html";
 import { STALE_SECONDS } from "../snapshot";
-import type { DayCount, Snapshot } from "../types";
+import type { DayCount, Snapshot, Status } from "../types";
 import { COMMIT_SHA } from "../version";
 import { COLORS, faviconSvg } from "./favicon";
 import { CSS } from "./style";
+
+const TROUBLE: Record<Exclude<Status, "up" | "unknown">, string> = {
+	down: "is down",
+	timeout: "is timing out",
+	degraded: "is slow or erroring",
+	misconfigured: "is refusing its health check",
+};
 
 function ago(seconds: number): string {
 	if (seconds < 60) return "moments";
@@ -37,9 +44,28 @@ function history(className: string, days: DayCount[], today: number, label: stri
 	return `<svg class="${className}" viewBox="0 0 ${days.length || 1} 1" preserveAspectRatio="none" role="img" aria-label="${esc(label)}, last 90 days">${rects.join("")}</svg>`;
 }
 
-function serviceRow(s: ServiceView): string {
+/** One line per broken thing: a whole host counts once, not once per service. */
+function troubles(machines: MachineView[], now: number): string[] {
+	const line = (tone: "down" | "degraded", name: string, problem: string, detail = "") =>
+		`<div class="incident-banner"><div class="incident-header"><span class="${tone}">${esc(name)}</span>${problem}<span class="incident-time">${esc(detail)}</span></div></div>`;
+
+	return machines.flatMap((m) => {
+		const monitored = m.services.filter((s) => s.monitored);
+		if (monitored.length === 0) return [];
+		if (m.status === "down") {
+			return [line("down", m.name, m.online ? "is not responding" : "is offline", monitored.map((s) => s.name).join(", "))];
+		}
+		return monitored.flatMap((s) => {
+			if (s.status === "up" || s.status === "unknown") return [];
+			const since = isDown(s.status) && s.changed_at ? `for ${ago(now - s.changed_at)}` : "";
+			return [line(isDown(s.status) ? "down" : "degraded", s.name, TROUBLE[s.status], since)];
+		});
+	});
+}
+
+function serviceRow(s: ServiceView, today: number): string {
 	const checks = s.monitored
-		? `<span class="uptime">${pct(s.uptime)}</span><span class="latency">${s.latency_ms === null ? "—" : `${s.latency_ms}ms`}</span>`
+		? `${history("history", s.days, today, s.name)}<span class="uptime">${pct(s.uptime)}</span><span class="latency">${s.latency_ms === null ? "—" : `${s.latency_ms}ms`}</span>`
 		: `<span class="latency">no health check</span>`;
 	return `<div class="service">
   <div class="svc-left">
@@ -53,6 +79,7 @@ function serviceRow(s: ServiceView): string {
 function renderIndex(fleet: Fleet, snapshot: Snapshot, now: number): string {
 	const servers = fleet.machines.filter((m) => m.type === "server");
 	const clients = fleet.machines.filter((m) => m.type === "client");
+	const broken = troubles(servers, now);
 	const age = snapshot.last_check === null ? null : now - snapshot.last_check;
 	const checked = age === null ? "no checks yet" : `updated ${ago(age)} ago`;
 
@@ -78,11 +105,12 @@ function renderIndex(fleet: Fleet, snapshot: Snapshot, now: number): string {
 ${history("uptime-bar", fleet.days, snapshot.today, "All services")}
 <h1>infra.dunkirk.sh</h1>
 <p class="overall"><span class="dot ${fleet.grade}" title="${fleet.grade}"></span>${LABELS[fleet.grade]}<span class="uptime-pct"> at ${pct(fleet.uptime)}</span></p>
+${broken.length > 0 ? `<div class="incidents">\n${broken.join("\n")}\n</div>` : ""}
 ${servers
 	.map(
 		(m) => `<div class="machine">
 <div class="machine-header"><span class="dot ${m.online ? "online" : m.services.length === 0 ? "unknown" : "offline"}" title="${m.online ? "online" : "offline"}"></span>${esc(m.name)}<span class="machine-type">${esc(m.type)}</span></div>
-${m.services.length === 0 ? `<div class="no-services">no services</div>` : m.services.map(serviceRow).join("\n")}
+${m.services.length === 0 ? `<div class="no-services">no services</div>` : m.services.map((s) => serviceRow(s, snapshot.today)).join("\n")}
 </div>`,
 	)
 	.join("\n")}

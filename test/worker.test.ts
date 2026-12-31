@@ -52,6 +52,7 @@ test("a healthy fleet", async () => {
 	expect(html).toContain("All systems operational");
 	expect(html).toContain("updated 5m ago");
 	expect(html).toContain("does things &lt;b&gt;");
+	expect(html).not.toContain('class="incidents"');
 });
 
 test("slow and erroring checks do not count as downtime, and every surface agrees", async () => {
@@ -64,6 +65,28 @@ test("slow and erroring checks do not count as downtime, and every surface agree
 	expect(overall).toBe(91.66);
 	expect(await (await get("/")).text()).toContain(`at ${overall}%`);
 	expect(await (await get("/badge")).text()).toContain(`degraded ${overall}%`);
+});
+
+test("one service down shows how long, across down and timeout", async () => {
+	await tick();
+	codes.knot = 502;
+	await tick();
+	world.sqlite.exec("UPDATE service_latest SET status = 'timeout' WHERE service_id = 'knot'");
+	await tick();
+	await tick(0);
+	const html = await (await get("/")).text();
+	expect(html).toContain('<span class="down">knot</span>is down<span class="incident-time">for 10m</span>');
+	expect(html).toContain("Some systems degraded");
+});
+
+test("a dead host is one problem, not one per service", async () => {
+	codes.garage = codes.spindle = 502;
+	offline.add("prattle");
+	await tick();
+	const html = await (await get("/")).text();
+	expect(html.match(/class="incident-banner"/g)).toHaveLength(1);
+	expect(html).toContain('<span class="down">prattle</span>is offline<span class="incident-time">garage, spindle</span>');
+	expect((await json("/api/status")).status).toBe("down");
 });
 
 test("history reads only today until the day rolls over", async () => {
@@ -109,6 +132,14 @@ test("serves the last snapshot, marked stale, when D1 is down", async () => {
 test("a failed KV write still serves the page", async () => {
 	world.env.KV.put = async () => { throw new Error("429"); };
 	expect((await get("/")).status).toBe(200);
+});
+
+test("an online host whose services all fail is not responding", async () => {
+	codes.garage = codes.spindle = 502;
+	await tick();
+	const html = await (await get("/")).text();
+	expect(html).toContain('<span class="down">prattle</span>is not responding');
+	expect(html).toContain("Some systems degraded");
 });
 
 test("on fire once 40% of services are down", async () => {
