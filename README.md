@@ -1,5 +1,7 @@
 # status
 
+![the dashboard](https://l4.dunkirk.sh/i/H05oT1-rSvFF.webp)
+
 super simple cf worker based uptime / status dashboard running [infra.dunkirk.sh](https://infra.dunkirk.sh).
 
 The canonical repo for this is hosted on tangled over at [`dunkirk.sh/status`](https://tangled.org/dunkirk.sh/status)
