@@ -1,21 +1,16 @@
-import type { Env, ServicesManifest } from "./types";
+import type { ServicesManifest } from "./types";
 
 const MANIFEST_URL = "https://dots.dunkirk.sh/services.json";
-const KV_KEY = "services_manifest";
 
-export async function getManifest(env: Env): Promise<ServicesManifest> {
-	const [res, existing] = await Promise.all([
-		fetch(MANIFEST_URL),
-		env.KV.get(KV_KEY),
-	]);
-	if (!res.ok) throw new Error(`Failed to fetch manifest: ${res.status}`);
-
-	const serialized = JSON.stringify(await res.json());
-
-	// Only write to KV if the manifest changed
-	if (serialized !== existing) {
-		await env.KV.put(KV_KEY, serialized);
+/** The published manifest, or the last one seen when dots.dunkirk.sh is unavailable. */
+export async function getManifest(previous?: ServicesManifest): Promise<ServicesManifest> {
+	try {
+		const res = await fetch(MANIFEST_URL, { signal: AbortSignal.timeout(10_000) });
+		if (!res.ok) throw new Error(`Failed to fetch manifest: ${res.status}`);
+		return await res.json<ServicesManifest>();
+	} catch (err) {
+		if (!previous) throw err;
+		console.error("manifest fetch failed, using the last one", err);
+		return previous;
 	}
-
-	return JSON.parse(serialized);
 }

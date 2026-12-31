@@ -1,16 +1,10 @@
+export type Status = "up" | "degraded" | "misconfigured" | "timeout" | "down" | "unknown";
+
 export interface Service {
 	name: string;
 	description: string;
 	domain: string;
 	health_url: string | null;
-	port: number;
-	repository: string | null;
-	runtime: string;
-	data: {
-		files: string[];
-		postgres: string | null;
-		sqlite: string | null;
-	};
 }
 
 export interface Machine {
@@ -22,25 +16,31 @@ export interface Machine {
 
 export type ServicesManifest = Record<string, Machine>;
 
-export interface UptimeResponse {
+export interface Check {
 	service_id: string;
-	window_hours: number;
-	buckets: {
-		timestamp: number;
-		status: "up" | "degraded" | "down";
-	}[];
+	status: Status;
+	latency_ms: number;
 }
 
+export interface LatestCheck {
+	status: Status;
+	latency_ms: number | null;
+	changed_at: number | null;
+}
+
+/** Checks made and checks failed on one day. */
+export type DayCount = [checks: number, failed: number];
+
+/** Everything the site serves, rebuilt by the cron and kept in KV. */
 export interface Snapshot {
 	generated_at: number;
-	/** When the 90-day aggregates below were last recomputed. */
-	history_generated_at: number;
 	last_check: number | null;
-	latest: Record<string, { status: string; latency_ms: number | null }>;
-	uptime90: Record<string, number>;
-	overall_days: { date: string; status: "up" | "degraded" | "down" | "none" }[];
-	overall_pct: number;
-	machine_online: Record<string, boolean>;
+	manifest: ServicesManifest;
+	online: Record<string, boolean>;
+	latest: Record<string, LatestCheck>;
+	/** Day bucket of the last entry in each `days` list. */
+	today: number;
+	days: Record<string, DayCount[]>;
 }
 
 export interface Env {

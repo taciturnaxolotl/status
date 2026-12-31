@@ -1,4 +1,4 @@
-import type { Service } from "./types";
+import type { Check, Status } from "./types";
 
 const SLOW_THRESHOLD_MS = 3000;
 
@@ -18,57 +18,32 @@ async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
 	}
 }
 
-export type Status = "up" | "degraded" | "misconfigured" | "timeout" | "down" | "unknown";
+type Probe = Pick<Check, "status" | "latency_ms">;
 
-export interface HealthResult {
-	status: Status;
-	latency_ms: number;
-	status_code?: number;
-	error?: string;
+export async function checkHealth(service_id: string, health_url: string): Promise<Check> {
+	return { service_id, ...(await withSlot(() => probe(health_url))) };
 }
 
-export async function checkHealth(service: Service): Promise<HealthResult> {
-	const url = service.health_url;
-	if (!url) {
-		return { status: "unknown", latency_ms: 0 };
-	}
-	return withSlot(() => probe(url));
-}
-
-async function probe(health_url: string): Promise<HealthResult> {
+async function probe(health_url: string): Promise<Probe> {
 	const start = Date.now();
+	const result = (status: Status): Probe => ({ status, latency_ms: Date.now() - start });
 	try {
-		const res = await fetch(health_url, {
-			method: "GET",
-			signal: AbortSignal.timeout(10_000),
-			redirect: "follow",
-		});
-		const latency_ms = Date.now() - start;
-		// Only the status code matters here. An unread body holds a slot in the
-		// runtime's concurrent-fetch pool, and with ~20 services in flight it
-		// cancels the oldest response to avoid deadlock, logging a warning each time.
+		const res = await fetch(health_url, { signal: AbortSignal.timeout(10_000), redirect: "follow" });
+		const answered = result("up");
+		// An unread body holds a connection slot, and only the status code matters.
 		res.body?.cancel().catch(() => {});
 
-		if (res.status >= 400 && res.status < 500) {
-			return { status: "misconfigured", latency_ms, status_code: res.status };
+		if (res.status === 502 || res.status === 504 || res.status < 200 || (res.status >= 300 && res.status < 400)) {
+			answered.status = "down";
+		} else if (res.status >= 500) {
+			answered.status = "degraded";
+		} else if (res.status >= 400) {
+			answered.status = "misconfigured";
+		} else if (answered.latency_ms > SLOW_THRESHOLD_MS) {
+			answered.status = "degraded";
 		}
-		if (res.status === 502 || res.status === 504) {
-			return { status: "down", latency_ms, status_code: res.status };
-		}
-		if (res.status >= 500) {
-			return { status: "degraded", latency_ms, status_code: res.status };
-		}
-		if (res.status >= 200 && res.status < 300) {
-			if (latency_ms > SLOW_THRESHOLD_MS) {
-				return { status: "degraded", latency_ms, status_code: res.status };
-			}
-			return { status: "up", latency_ms, status_code: res.status };
-		}
-		return { status: "down", latency_ms, status_code: res.status };
+		return answered;
 	} catch (err) {
-		const latency_ms = Date.now() - start;
-		const isTimeout = err instanceof DOMException && err.name === "TimeoutError";
-		const error = isTimeout ? "Request timed out after 10s" : err instanceof Error ? err.message : "Unknown error";
-		return { status: isTimeout ? "timeout" : "down", latency_ms, error };
+		return result(err instanceof DOMException && err.name === "TimeoutError" ? "timeout" : "down");
 	}
 }

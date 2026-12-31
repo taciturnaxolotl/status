@@ -84,6 +84,8 @@ Hourly uptime buckets for a service. Optional `?window=<days>` param (default: 9
 }
 ```
 
+`uptime_90d` is the share of checks that got an answer. Slow or erroring services still count as up, and it is `null` for a service that has never been checked.
+
 **Status values:** `up` · `degraded` · `down` · `partial` · `timeout` · `misconfigured` · `unknown`
 
 ## Badges
@@ -119,8 +121,7 @@ bun run dev
 ## Deploy
 
 ```bash
-bun run deploy
-bun run db:migrate
+bun run deploy # applies migrations, then deploys
 ```
 
 <p align="center">

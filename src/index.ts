@@ -1,109 +1,61 @@
-import type { Env } from "./types";
-import { getManifest } from "./manifest";
+import { pruneHourly, recordChecks } from "./db";
+import { getFleet, type Fleet } from "./fleet";
 import { checkHealth } from "./health";
-import { recordPing, pruneOldHourly } from "./db/pings";
-import { refreshDevices } from "./tailscale";
-import { handleStatusRoute } from "./routes/status";
+import { getManifest } from "./manifest";
+import { handleBadge } from "./routes/badge";
 import { handleFavicon } from "./routes/favicon";
-import { handleUptime } from "./routes/uptime";
-import { handleBadgeRoute } from "./routes/badge";
 import { handleIndex } from "./routes/index";
-import { refreshSnapshot } from "./snapshot";
+import { handleStatus } from "./routes/status";
+import { handleUptime } from "./routes/uptime";
 import { schemas } from "./schemas";
+import { getSnapshot, nowSeconds, readSnapshot, refreshSnapshot } from "./snapshot";
+import type { Env, Snapshot } from "./types";
 
-async function handleRequest(request: Request, env: Env): Promise<Response> {
-	const url = new URL(request.url);
+async function handleRequest(url: URL, env: Env): Promise<Response> {
 	const path = url.pathname;
 
-	if (path === "/" || path === "") {
-		return handleIndex(env);
+	if (path === "/health") return Response.json({ ok: true, timestamp: new Date().toISOString() });
+	if (path === "/api/schemas") return Response.json(schemas);
+	if (path.startsWith("/api/schemas/")) {
+		const schema = schemas[path.slice("/api/schemas/".length)];
+		return schema ? Response.json(schema) : Response.json({ error: "schema not found" }, { status: 404 });
 	}
+	if (path.startsWith("/api/uptime/")) return handleUptime(env, path.slice("/api/uptime/".length), url);
 
-	if (path === "/favicon.svg") {
-		return handleFavicon(env);
+	const serve = async (render: (fleet: Fleet, snapshot: Snapshot) => Response) => {
+		const snapshot = await getSnapshot(env);
+		return render(getFleet(snapshot), snapshot);
+	};
+	if (path === "/") return serve((fleet, snapshot) => handleIndex(fleet, snapshot, nowSeconds()));
+	if (path === "/favicon.svg") return serve(handleFavicon);
+	if (path === "/badge" || path.startsWith("/badge/")) return serve((fleet) => handleBadge(fleet, url));
+	if (path === "/api/status" || path.startsWith("/api/status/")) {
+		return serve((fleet, snapshot) => handleStatus(fleet, snapshot, path));
 	}
-
-	if (path === "/health") {
-		return Response.json({ ok: true, timestamp: new Date().toISOString() });
-	}
-
-	if (path === "/api/schemas") {
-		return Response.json(schemas);
-	}
-
-	const schemaMatch = path.match(/^\/api\/schemas\/(.+)$/);
-	if (schemaMatch) {
-		const schema = schemas[schemaMatch[1]];
-		if (schema) {
-			return Response.json(schema);
-		}
-		return Response.json({ error: "schema not found" }, { status: 404 });
-	}
-
-	if (path.startsWith("/api/status")) {
-		const res = await handleStatusRoute(env, path);
-		if (res) return res;
-	}
-
-	const uptimeMatch = path.match(/^\/api\/uptime\/(.+)$/);
-	if (uptimeMatch) {
-		return handleUptime(env, uptimeMatch[1], url);
-	}
-
-	if (path.startsWith("/badge")) {
-		const badge = await handleBadgeRoute(env, path, url);
-		if (badge) return badge;
-	}
-
 	return new Response("Not Found", { status: 404 });
 }
 
 export default {
 	async fetch(request: Request, env: Env): Promise<Response> {
-		if (request.method === "OPTIONS") {
-			return new Response(null, {
-				headers: {
-					"Access-Control-Allow-Origin": "*",
-					"Access-Control-Allow-Methods": "GET, OPTIONS",
-					"Access-Control-Allow-Headers": "Content-Type, Authorization",
-				},
-			});
+		if (request.method !== "GET" && request.method !== "HEAD") {
+			return new Response("Method Not Allowed", { status: 405, headers: { Allow: "GET, HEAD" } });
 		}
-
-		const response = await handleRequest(request, env);
-		const corsResponse = new Response(response.body, response);
-		corsResponse.headers.set("Access-Control-Allow-Origin", "*");
-		return corsResponse;
+		const response = await handleRequest(new URL(request.url), env);
+		response.headers.set("Access-Control-Allow-Origin", "*");
+		return response;
 	},
 
 	async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
-		const [manifest] = await Promise.all([
-			getManifest(env),
-			refreshDevices(env),
-		]);
-
-		const checks = Object.values(manifest).flatMap((machine) => {
-			return machine.services
-				.filter((svc) => svc.health_url)
-				.map(async (svc) => {
-					const result = await checkHealth(svc);
-					await recordPing(env.DB, svc.name, result.status, result.latency_ms);
-				});
-		});
-
-		await Promise.all(checks);
-		await pruneOldHourly(env.DB, 90);
-
-		// Rebuild the read model every request path serves from. This is the only
-		// place the rollups get aggregated: ~1.5k rows once per tick, instead of
-		// millions of rows on every page view.
-		try {
-			await refreshSnapshot(env, manifest);
-		} catch (err) {
-			// A failed rebuild leaves the previous snapshot in place; getSnapshot()
-			// rebuilds inline once it goes stale.
-			console.error("snapshot rebuild failed", err);
-		}
-
+		const previous = await readSnapshot(env);
+		const manifest = await getManifest(previous?.manifest);
+		const checks = await Promise.all(
+			Object.values(manifest)
+				.flatMap((machine) => machine.services)
+				.flatMap((svc) => (svc.health_url ? [checkHealth(svc.name, svc.health_url)] : [])),
+		);
+		const now = nowSeconds();
+		await recordChecks(env.DB, checks, now);
+		await pruneHourly(env.DB, now);
+		await refreshSnapshot(env, manifest, previous);
 	},
 } satisfies ExportedHandler<Env>;

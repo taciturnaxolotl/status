@@ -1,6 +1,5 @@
-import type { Env } from "../types";
-import { getManifest } from "../manifest";
-import { getSnapshot } from "../snapshot";
+import type { Fleet } from "../fleet";
+import { esc } from "../html";
 
 const COLORS: Record<string, string> = {
 	up: "#3cc068",
@@ -150,144 +149,28 @@ function renderForTheBadge(
 	return `<svg xmlns="http://www.w3.org/2000/svg" width="${total}" height="${h}" role="img" aria-label="${esc(label)}: ${esc(value)}"><title>${esc(label)}: ${esc(value)}</title><g shape-rendering="crispEdges"><rect width="${labelW}" height="${h}" fill="${colorA}"/><rect x="${labelW}" width="${valueW}" height="${h}" fill="${colorB}"/></g><g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="100"><text transform="scale(.1)" x="${labelX}" y="175" textLength="${labelTL}" fill="${textColorForBg(colorA)}">${esc(labelUp)}</text><text transform="scale(.1)" x="${valueX}" y="175" textLength="${valueTL}" fill="${textColorForBg(colorB)}" font-weight="bold">${esc(valueUp)}</text></g></svg>`;
 }
 
-function esc(s: string): string {
-	return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function badgeResponse(url: URL, label: string, status: string, uptime: number | null, value?: string): Response {
+	const text = value ?? [STATUS_LABELS[status], uptime !== null && `${uptime}%`].filter(Boolean).join(" ");
+	return new Response(renderBadge({ label, status, value: text }, parseStyleOpts(url, status)), {
+		headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=300" },
+	});
 }
 
-function worstStatus(statuses: string[]): string {
-	if (statuses.length === 0) return "unknown";
-	if (statuses.every((s) => s === "down" || s === "timeout")) return "down";
-	if (statuses.includes("down") || statuses.includes("timeout")) return "partial";
-	if (statuses.includes("misconfigured")) return "degraded";
-	if (statuses.includes("degraded")) return "degraded";
-	if (statuses.includes("unknown")) return "unknown";
-	return "up";
-}
-
-const BADGE_HEADERS = {
-	"Content-Type": "image/svg+xml",
-	// Was no-cache/no-store: every README badge impression on GitHub ran a live
-	// 90-day aggregate per service. Badges now come from the KV snapshot and sit
-	// in the edge cache for one cron interval.
-	"Cache-Control": "public, max-age=300",
-	"Access-Control-Allow-Origin": "*",
-};
-
-function badgeResponse(data: BadgeData, url: URL): Response {
-	const opts = parseStyleOpts(url, data.status);
-	return new Response(renderBadge(data, opts), { headers: BADGE_HEADERS });
-}
-
-// GET /badge/service/:id
-async function serviceBadge(env: Env, id: string, url: URL): Promise<Response> {
-	const snapshot = await getSnapshot(env);
-	const ping = snapshot.latest[id];
-	const uptime = snapshot.uptime90[id] ?? 100;
-	const status = (ping?.status as string) ?? "unknown";
-	const statusLabel = STATUS_LABELS[status] ?? "unknown";
-	return badgeResponse(
-		{ label: id, status, value: `${statusLabel} ${uptime}%` },
-		url,
-	);
-}
-
-// GET /badge/machine/:name
-async function machineBadge(
-	env: Env,
-	name: string,
-	url: URL,
-): Promise<Response> {
-	const [manifest, snapshot] = await Promise.all([
-		getManifest(env),
-		getSnapshot(env),
-	]);
-	const machine = manifest[name];
-	if (!machine) {
-		return new Response("Machine not found", { status: 404 });
+export function handleBadge(fleet: Fleet, url: URL): Response {
+	const [, , kind, ...rest] = url.pathname.split("/");
+	if (!kind || (kind === "overall" && rest.length === 0)) {
+		return badgeResponse(url, "infra", fleet.grade, fleet.uptime);
 	}
 
-	const online = snapshot.machine_online[name] ?? false;
-	if (!online) {
-		return badgeResponse({ label: name, status: "down", value: "offline" }, url);
+	if (kind === "machine") {
+		const machine = fleet.machines.find((m) => m.name === rest.join("/"));
+		if (!machine) return new Response("Machine not found", { status: 404 });
+		const plain = !machine.online ? "offline" : machine.uptime === null ? "online" : undefined;
+		return badgeResponse(url, machine.name, machine.status, machine.uptime, plain);
 	}
 
-	const monitored = machine.services.filter((s) => s.health_url);
-	if (monitored.length === 0) {
-		return badgeResponse(
-			{ label: name, status: online ? "up" : "down", value: online ? "online" : "offline" },
-			url,
-		);
-	}
-
-	const statuses: string[] = [];
-	let totalUptime = 0;
-	for (const svc of monitored) {
-		statuses.push((snapshot.latest[svc.name]?.status as string) ?? "unknown");
-		totalUptime += snapshot.uptime90[svc.name] ?? 100;
-	}
-
-	const status = worstStatus(statuses);
-	const avgUptime = Math.round((totalUptime / monitored.length) * 100) / 100;
-	const statusLabel = STATUS_LABELS[status] ?? "unknown";
-	return badgeResponse(
-		{ label: name, status, value: `${statusLabel} ${avgUptime}%` },
-		url,
-	);
-}
-
-// GET /badge/overall
-async function overallBadge(env: Env, url: URL): Promise<Response> {
-	const [manifest, snapshot] = await Promise.all([
-		getManifest(env),
-		getSnapshot(env),
-	]);
-	const allServices = Object.values(manifest).flatMap((m) => m.services);
-	const monitored = allServices.filter((s) => s.health_url !== null);
-
-	const statuses: string[] = [];
-	let totalUptime = 0;
-
-	for (const svc of monitored) {
-		statuses.push((snapshot.latest[svc.name]?.status as string) ?? "unknown");
-		totalUptime += snapshot.uptime90[svc.name] ?? 100;
-	}
-
-	const status = worstStatus(statuses);
-	const avgUptime =
-		monitored.length > 0
-			? Math.round((totalUptime / monitored.length) * 100) / 100
-			: 100;
-	const statusLabel = STATUS_LABELS[status] ?? "unknown";
-	return badgeResponse(
-		{ label: "infra", status, value: `${statusLabel} ${avgUptime}%` },
-		url,
-	);
-}
-
-export async function handleBadgeRoute(
-	env: Env,
-	path: string,
-	url: URL,
-): Promise<Response | null> {
-	if (path === "/badge" || path === "/badge/overall") {
-		return overallBadge(env, url);
-	}
-
-	const serviceMatch = path.match(/^\/badge\/service\/(.+)$/);
-	if (serviceMatch) {
-		return serviceBadge(env, serviceMatch[1], url);
-	}
-
-	const machineMatch = path.match(/^\/badge\/machine\/(.+)$/);
-	if (machineMatch) {
-		return machineBadge(env, machineMatch[1], url);
-	}
-
-	// Legacy: /badge/:id → treat as service
-	const legacyMatch = path.match(/^\/badge\/(.+)$/);
-	if (legacyMatch) {
-		return serviceBadge(env, legacyMatch[1], url);
-	}
-
-	return null;
+	// /badge/:id is the old spelling of /badge/service/:id.
+	const name = kind === "service" ? rest.join("/") : [kind, ...rest].join("/");
+	const service = fleet.machines.flatMap((m) => m.services).find((s) => s.name === name);
+	return badgeResponse(url, name, service?.status ?? "unknown", service?.uptime ?? null);
 }

@@ -14,9 +14,9 @@ const service = {
 		id: { type: "string" },
 		status: serviceStatusEnum,
 		latency_ms: { type: ["number", "null"] },
-		uptime_7d: { type: "number" },
+		uptime_90d: { type: ["number", "null"] },
 	},
-	required: ["id", "status", "latency_ms", "uptime_7d"],
+	required: ["id", "status", "latency_ms", "uptime_90d"],
 	additionalProperties: false,
 } as const;
 
@@ -43,9 +43,10 @@ export const schemas: Record<string, object> = {
 		properties: {
 			ok: { type: "boolean" },
 			status: machineStatusEnum,
+			last_check: { type: ["integer", "null"] },
 			machines: { type: "array", items: machine },
 		},
-		required: ["ok", "status", "machines"],
+		required: ["ok", "status", "last_check", "machines"],
 		additionalProperties: false,
 		$defs: { service, machine, serviceStatus: serviceStatusEnum, machineStatus: machineStatusEnum },
 	},
@@ -58,12 +59,12 @@ export const schemas: Record<string, object> = {
 		properties: {
 			ok: { type: "boolean" },
 			status: machineStatusEnum,
-			uptime_7d: { type: "number" },
+			uptime_90d: { type: ["number", "null"] },
 			services_total: { type: "integer" },
 			services_monitored: { type: "integer" },
 			machines_total: { type: "integer" },
 		},
-		required: ["ok", "status", "uptime_7d", "services_total", "services_monitored", "machines_total"],
+		required: ["ok", "status", "uptime_90d", "services_total", "services_monitored", "machines_total"],
 		additionalProperties: false,
 	},
 
@@ -71,32 +72,14 @@ export const schemas: Record<string, object> = {
 		$schema: "http://json-schema.org/draft-07/schema#",
 		title: "StatusService",
 		description: "GET /api/status/service/:id",
-		type: "object",
-		properties: {
-			id: { type: "string" },
-			status: serviceStatusEnum,
-			latency_ms: { type: ["number", "null"] },
-			uptime_7d: { type: "number" },
-		},
-		required: ["id", "status", "latency_ms", "uptime_7d"],
-		additionalProperties: false,
+		...service,
 	},
 
 	"status-machine": {
 		$schema: "http://json-schema.org/draft-07/schema#",
 		title: "StatusMachine",
 		description: "GET /api/status/machine/:name",
-		type: "object",
-		properties: {
-			name: { type: "string" },
-			hostname: { type: "string" },
-			type: { type: "string" },
-			online: { type: "boolean" },
-			status: machineStatusEnum,
-			services: { type: "array", items: service },
-		},
-		required: ["name", "hostname", "type", "online", "status", "services"],
-		additionalProperties: false,
+		...machine,
 	},
 
 	uptime: {
@@ -112,7 +95,7 @@ export const schemas: Record<string, object> = {
 				items: {
 					type: "object",
 					properties: {
-						timestamp: { type: "string", format: "date-time" },
+						timestamp: { type: "integer" },
 						status: serviceStatusEnum,
 					},
 					required: ["timestamp", "status"],
