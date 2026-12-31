@@ -31,30 +31,6 @@ export interface UptimeResponse {
 	}[];
 }
 
-export interface Incident {
-	id: number;
-	service_id: string;
-	title: string;
-	status: "investigating" | "identified" | "resolved";
-	severity: "critical" | "major" | "minor";
-	started_at: number;
-	resolved_at: number | null;
-	created_at: number;
-	updated_at: number;
-}
-
-export interface IncidentUpdate {
-	id: number;
-	incident_id: number;
-	status: string;
-	message: string;
-	created_at: number;
-}
-
-export interface IncidentWithUpdates extends Incident {
-	updates: IncidentUpdate[];
-}
-
 export interface Snapshot {
 	generated_at: number;
 	/** When the 90-day aggregates below were last recomputed. */
@@ -65,7 +41,6 @@ export interface Snapshot {
 	overall_days: { date: string; status: "up" | "degraded" | "down" | "none" }[];
 	overall_pct: number;
 	machine_online: Record<string, boolean>;
-	active_incidents: Incident[];
 }
 
 export interface Env {

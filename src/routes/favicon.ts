@@ -11,7 +11,7 @@ const COLORS: Record<OverallGrade, string> = {
 
 export async function handleFavicon(env: Env): Promise<Response> {
 	const [manifest, snapshot] = await Promise.all([getManifest(env), getSnapshot(env)]);
-	const { grade } = getOverallStatus(manifest, snapshot, snapshot.active_incidents);
+	const { grade } = getOverallStatus(manifest, snapshot);
 	const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="${COLORS[grade]}"/></svg>`;
 
 	return new Response(svg, {

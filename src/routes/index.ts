@@ -1,95 +1,14 @@
-import type { Env, Incident, IncidentWithUpdates, Snapshot } from "../types";
+import type { Env } from "../types";
 import { getManifest } from "../manifest";
-import { getActiveIncidentsWithUpdates, getActiveIncidents, getRecentResolvedIncidentsWithUpdates } from "../db/incidents";
 import { getSnapshot } from "../snapshot";
 import { getOverallStatus } from "../overall";
 import { COMMIT_SHA } from "../version";
 
-interface IncidentGroup {
-	status: string;
-	title: string;
-	services: string[];
-	started_at: number;
-	resolved_at: number | null;
-	updated_at: number;
-	updates: { status: string; message: string; created_at: number }[];
-}
-
-function groupIncidents(incidents: IncidentWithUpdates[]): IncidentGroup[] {
-	const groups: IncidentGroup[] = [];
-	const assigned = new Set<number>();
-
-	for (let i = 0; i < incidents.length; i++) {
-		if (assigned.has(i)) continue;
-		const a = incidents[i];
-		const group: IncidentGroup = {
-			status: a.status,
-			title: a.title,
-			services: [a.service_id],
-			started_at: a.started_at,
-			resolved_at: a.resolved_at,
-			updated_at: a.updated_at,
-			updates: a.updates.map((u) => ({ status: u.status, message: u.message, created_at: u.created_at })),
-		};
-
-		for (let j = i + 1; j < incidents.length; j++) {
-			if (assigned.has(j)) continue;
-			const b = incidents[j];
-			if (Math.abs(a.started_at - b.started_at) <= 60 && Math.abs((a.resolved_at ?? 0) - (b.resolved_at ?? 0)) <= 60 && a.status === b.status && a.updates.length === b.updates.length && a.updates.every((u, idx) => u.status === b.updates[idx].status && u.message === b.updates[idx].message)) {
-				group.services.push(b.service_id);
-				assigned.add(j);
-			}
-		}
-
-		const statusWord = group.title.includes("timeout") ? "timed out" : group.title.includes("down") ? "down" : "degraded";
-		group.title = group.services.length > 1
-			? `${group.services.length} services ${statusWord}`
-			: `${group.services[0]} is ${statusWord}`;
-
-		groups.push(group);
-	}
-
-	return groups;
-}
-
-/**
- * Incidents are the only thing this page still reads live from D1. The snapshot
- * already carries the active ones, so when D1 is unavailable (an outage, or the
- * daily row limit being spent) render from it and drop the update history rather
- * than failing the whole page. Every other route already survives that.
- */
-async function loadIncidents(env: Env, snapshot: Snapshot): Promise<{
-	active: IncidentWithUpdates[];
-	activeList: Incident[];
-	resolved: IncidentWithUpdates[];
-}> {
-	try {
-		const [active, activeList, resolved] = await Promise.all([
-			getActiveIncidentsWithUpdates(env.DB),
-			getActiveIncidents(env.DB),
-			getRecentResolvedIncidentsWithUpdates(env.DB, 7),
-		]);
-		return { active, activeList, resolved };
-	} catch (err) {
-		console.error("incident load failed, falling back to snapshot", err);
-		return {
-			active: snapshot.active_incidents.map((i) => ({ ...i, updates: [] })),
-			activeList: snapshot.active_incidents,
-			resolved: [],
-		};
-	}
-}
-
 export async function handleIndex(env: Env): Promise<Response> {
 	// The four aggregates this used to run (latest pings, per-service uptime, the
 	// 90-day bar, the overall percentage) now come from the snapshot the cron
-	// builds. Only the small incident tables are still queried live.
+	// builds.
 	const [manifest, snapshot] = await Promise.all([getManifest(env), getSnapshot(env)]);
-	const {
-		active: activeIncidentsWithUpdates,
-		activeList: activeIncidentsList,
-		resolved: resolvedIncidents,
-	} = await loadIncidents(env, snapshot);
 
 	const lastCheck = snapshot.last_check;
 	const uptimeDays = snapshot.overall_days;
@@ -117,19 +36,8 @@ export async function handleIndex(env: Env): Promise<Response> {
 	const clients = machines.filter((m) => m.type === "client");
 
 	const { grade: overallClass, label: overallText } = getOverallStatus(
-		manifest, snapshot, activeIncidentsList,
+		manifest, snapshot,
 	);
-	const activeIncidents = activeIncidentsWithUpdates;
-
-	const serviceUrlMap = new Map<string, string>();
-	for (const machine of Object.values(manifest)) {
-		for (const svc of machine.services) {
-			serviceUrlMap.set(svc.name, `https://${svc.domain}`);
-		}
-	}
-
-	const groupedActive = groupIncidents(activeIncidents);
-	const groupedResolved = groupIncidents(resolvedIncidents);
 
 	const html = `<!DOCTYPE html>
 <html lang="en">
@@ -188,41 +96,6 @@ export async function handleIndex(env: Env): Promise<Response> {
   .uptime-bar .day.degraded { background: #f39c12; }
   .uptime-bar .day.down { background: #e74c3c; }
   .uptime-bar .day.none { background: #21262d; }
-  .incidents { margin-bottom: 1.5rem; }
-  .incident-banner { padding: 0.5rem 0; border-bottom: 1px solid #21262d; }
-  .incident-banner:last-child { border-bottom: none; }
-  .incident-header { display: flex; align-items: baseline; gap: 0.5rem; flex-wrap: wrap; font-size: 0.8rem; }
-  .incident-status { text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }
-  .incident-status.investigating { color: #e74c3c; }
-  .incident-status.identified { color: #f39c12; }
-  .incident-title { font-weight: 500; }
-  .incident-time { color: #8b949e; }
-  .incident-services a { color: #484f58; text-decoration: none; }
-  .incident-services a:hover { text-decoration: underline; }
-  .incident-timeline { margin-top: 0.25rem; padding-left: 0.75rem; }
-  .timeline-entry { padding: 0.25rem 0 0.25rem 0.5rem; font-size: 0.7rem; position: relative; }
-  .timeline-entry::before { content: ''; position: absolute; left: -0.75rem; top: 50%; width: 6px; height: 6px; border-radius: 50%; background: #30363d; transform: translate(-2px, -50%); z-index: 1; }
-  .timeline-entry::after { content: ''; position: absolute; left: calc(-0.75rem - 1px); top: 0; bottom: 0; width: 2px; background: #21262d; }
-  .timeline-entry:first-child::after { top: 50%; }
-  .timeline-entry:last-child::after { bottom: 50%; }
-  .timeline-entry:only-child::after { display: none; }
-  .timeline-entry.investigating::before { background: #e74c3c; }
-  .timeline-entry.identified::before { background: #f39c12; }
-  .timeline-entry.resolved::before { background: #2ecc71; }
-  .timeline-status { text-transform: uppercase; letter-spacing: 0.04em; font-size: 0.6rem; font-weight: 600; }
-  .timeline-status.investigating { color: #e74c3c; }
-  .timeline-status.identified { color: #f39c12; }
-  .timeline-status.resolved { color: #2ecc71; }
-  .timeline-time { color: #484f58; margin-right: 0.5rem; }
-  .timeline-msg { color: #8b949e; }
-  .timeline-msg a { color: #8b949e; text-decoration: underline; }
-  .timeline-msg code { font-size: 0.65rem; background: #161b22; padding: 0.1rem 0.25rem; border-radius: 3px; }
-  .resolved-incidents { margin-top: 0.75rem; }
-  .resolved-header { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.08em; color: #8b949e; margin-bottom: 0.5rem; }
-  .resolved-item { font-size: 0.75rem; color: #8b949e; padding: 0.4rem 0; border-bottom: 1px solid #21262d; }
-  .resolved-item:last-child { border-bottom: none; }
-  .resolved-item-header { margin-bottom: 0.25rem; }
-  .resolved-item .incident-timeline { margin-top: 0.25rem; }
   footer { margin-top: auto; padding-top: 1rem; border-top: 1px solid #21262d; font-size: 0.7rem; color: #8b949e; }
   .footer-meta { display: flex; justify-content: space-between; }
   footer a { color: #8b949e; text-decoration: none; }
@@ -233,22 +106,6 @@ export async function handleIndex(env: Env): Promise<Response> {
 <div class="uptime-bar">${uptimeDays.map((d) => `<div class="day ${d.status}" title="${d.date}: ${d.status}"></div>`).join("")}</div>
 <h1>infra.dunkirk.sh</h1>
 <p class="overall"><span class="dot ${overallClass}" id="overall-dot" title="${overallClass}"></span><span id="overall-text">${overallText}</span><span class="uptime-pct" id="overall-uptime"> at ${uptime90d}%</span></p>
-${groupedActive.length > 0 ? `<div class="incidents">
-${groupedActive.map((g) => `<div class="incident-banner">
-  <div class="incident-header">
-    <span class="incident-status ${g.status}">${g.status}</span>
-    <span class="incident-title">${esc(g.title)}</span>${g.services.length > 1 ? `<span class="incident-services">${g.services.map((s) => serviceUrlMap.has(s) ? `<a href="${esc(serviceUrlMap.get(s)!)}">${esc(s)}</a>` : esc(s)).join(", ")}</span>` : ""}
-    <span class="incident-time">started <relative-time datetime="${new Date(g.started_at * 1000).toISOString()}">loading</relative-time></span>
-  </div>
-  ${g.updates.length > 0 ? `<div class="incident-timeline">
-${g.updates.map((u) => `<div class="timeline-entry ${u.status}">
-  <span class="timeline-time">${new Date(u.created_at * 1000).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "America/New_York" })}</span>
-  <span class="timeline-status ${u.status}">${esc(u.status)}</span>
-  <span class="timeline-msg">${esc(u.message)}</span>
-</div>`).join("\n")}
-</div>` : ""}
-</div>`).join("\n")}
-</div>` : ""}
 ${servers
 	.map(
 		(m) => `<div class="machine">
@@ -274,19 +131,6 @@ ${clients.length > 0 ? `<div class="clients">
 <div class="clients-list">
 ${clients.map((m) => `<span class="client"><span class="dot ${m.online ? "online" : "unknown"}" data-machine="${esc(m.name)}" title="${m.online ? "online" : "offline"}"></span>${esc(m.name)}</span>`).join("\n")}
 </div>
-</div>` : ""}
-${groupedResolved.length > 0 ? `<div class="resolved-incidents">
-<div class="resolved-header">recent incidents</div>
-${groupedResolved.map((g) => `<div class="resolved-item">
-  <div class="resolved-item-header">${esc(g.title)} — resolved <relative-time datetime="${new Date((g.resolved_at ?? g.updated_at) * 1000).toISOString()}">loading</relative-time>${g.services.length > 1 ? `<div class="incident-services">${g.services.map((s) => serviceUrlMap.has(s) ? `<a href="${esc(serviceUrlMap.get(s)!)}">${esc(s)}</a>` : esc(s)).join(", ")}</div>` : ""}</div>
-  ${g.updates.length > 0 ? `<div class="incident-timeline">
-${g.updates.map((u) => `<div class="timeline-entry ${u.status}">
-  <span class="timeline-time">${new Date(u.created_at * 1000).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "America/New_York" })}</span>
-  <span class="timeline-status ${u.status}">${esc(u.status)}</span>
-  <span class="timeline-msg">${esc(u.message)}</span>
-</div>`).join("\n")}
-</div>` : ""}
-</div>`).join("\n")}
 </div>` : ""}
 <footer>
 <div class="footer-meta"><span>${lastCheckISO ? `updated <relative-time id="last-check" datetime="${lastCheckISO}" prefix="">loading</relative-time>` : "no checks yet"}</span><a href="https://github.com/taciturnaxolotl/status/commit/${COMMIT_SHA}">${COMMIT_SHA}</a></div>

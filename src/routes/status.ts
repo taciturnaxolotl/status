@@ -31,7 +31,7 @@ async function overallStatus(env: Env): Promise<Response> {
 		totalUptime += snapshot.uptime90[svc.name] ?? 100;
 	}
 
-	const { grade } = getOverallStatus(manifest, snapshot, snapshot.active_incidents);
+	const { grade } = getOverallStatus(manifest, snapshot);
 	const avgUptime =
 		monitored.length > 0
 			? Math.round((totalUptime / monitored.length) * 100) / 100
@@ -80,7 +80,7 @@ async function fullStatus(env: Env): Promise<Response> {
 		};
 	});
 
-	const { grade } = getOverallStatus(manifest, snapshot, snapshot.active_incidents);
+	const { grade } = getOverallStatus(manifest, snapshot);
 
 	return Response.json(
 		{

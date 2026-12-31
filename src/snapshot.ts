@@ -7,7 +7,6 @@ import {
 	getOverallUptimeDays,
 	getOverallUptimePct,
 } from "./db/pings";
-import { getActiveIncidents } from "./db/incidents";
 import { getDeviceStatuses } from "./tailscale";
 
 const KV_KEY = "read_snapshot";
@@ -75,11 +74,10 @@ export async function buildSnapshot(
 			? previous
 			: null;
 
-	const [latest, lastCheck, devices, incidents, history] = await Promise.all([
+	const [latest, lastCheck, devices, history] = await Promise.all([
 		getAllLatestPings(env.DB),
 		getLastCheckTime(env.DB),
 		getDeviceStatuses(env),
-		getActiveIncidents(env.DB),
 		reusable
 			? Promise.resolve<History>({
 					history_generated_at: reusable.history_generated_at,
@@ -100,7 +98,6 @@ export async function buildSnapshot(
 				devices.get(machine.tailscale_host.toLowerCase()) ?? false,
 			]),
 		),
-		active_incidents: incidents,
 		...history,
 	};
 }

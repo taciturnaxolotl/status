@@ -1,15 +1,13 @@
-import type { Env, Incident } from "./types";
+import type { Env } from "./types";
 import { getManifest } from "./manifest";
 import { checkHealth } from "./health";
-import { recordPing, getAllLatestPings, pruneOldHourly } from "./db/pings";
-import { createIncident, updateIncident, addIncidentUpdate, getActiveIncidents, getRecentlyResolvedIncident } from "./db/incidents";
+import { recordPing, pruneOldHourly } from "./db/pings";
 import { refreshDevices } from "./tailscale";
 import { handleStatusRoute } from "./routes/status";
 import { handleFavicon } from "./routes/favicon";
 import { handleUptime } from "./routes/uptime";
 import { handleBadgeRoute } from "./routes/badge";
 import { handleIndex } from "./routes/index";
-import { handleIncidentRoute } from "./routes/incidents";
 import { refreshSnapshot } from "./snapshot";
 import { schemas } from "./schemas";
 
@@ -57,11 +55,6 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
 		if (badge) return badge;
 	}
 
-	if (path.startsWith("/api/incidents")) {
-		const res = await handleIncidentRoute(request, env, path);
-		if (res) return res;
-	}
-
 	return new Response("Not Found", { status: 404 });
 }
 
@@ -71,7 +64,7 @@ export default {
 			return new Response(null, {
 				headers: {
 					"Access-Control-Allow-Origin": "*",
-					"Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
+					"Access-Control-Allow-Methods": "GET, OPTIONS",
 					"Access-Control-Allow-Headers": "Content-Type, Authorization",
 				},
 			});
@@ -89,71 +82,12 @@ export default {
 			refreshDevices(env),
 		]);
 
-		// Two reads for the whole tick, where this used to be two per service:
-		// a service's incident state only changes in its own branch below, so a
-		// snapshot taken here is what a fresh read would have returned anyway.
-		const [previousPings, openIncidents] = await Promise.all([
-			getAllLatestPings(env.DB),
-			getActiveIncidents(env.DB),
-		]);
-		// Ordered created_at DESC, so the first one wins: the newest per service.
-		const activeByService = new Map<string, Incident>();
-		for (const incident of openIncidents) {
-			if (!activeByService.has(incident.service_id)) {
-				activeByService.set(incident.service_id, incident);
-			}
-		}
-
 		const checks = Object.values(manifest).flatMap((machine) => {
 			return machine.services
 				.filter((svc) => svc.health_url)
 				.map(async (svc) => {
-					const previous = previousPings.get(svc.name) ?? null;
 					const result = await checkHealth(svc);
 					await recordPing(env.DB, svc.name, result.status, result.latency_ms);
-
-					const isDown = result.status === "down" || result.status === "timeout";
-					const wasUp = !previous || previous.status === "up" || previous.status === "degraded";
-
-					if (isDown) {
-						// Track consecutive failures in KV for flap prevention
-						const failKey = `incident:${svc.name}:failures`;
-						const current = parseInt((await env.KV.get(failKey)) ?? "0");
-						const failures = current + 1;
-						await env.KV.put(failKey, String(failures), { expirationTtl: 1800 });
-
-						// Only trigger after 2 consecutive failures (10 min of downtime)
-						if (failures >= 2) {
-							const existing = activeByService.get(svc.name);
-							if (!existing) {
-								// Check cooldown: no incident resolved in last 15 min
-								const recent = await getRecentlyResolvedIncident(env.DB, svc.name, 900);
-								if (!recent) {
-									await createIncident(env.DB, {
-										service_id: svc.name,
-										title: `${svc.name} is ${result.status === "timeout" ? "timed out" : result.status}`,
-										severity: "major",
-									});
-								}
-							}
-						}
-					} else {
-						// Service is up — clear failure counter (only if one exists, to avoid unnecessary KV delete ops)
-						const failKey = `incident:${svc.name}:failures`;
-						if (await env.KV.get(failKey)) {
-							await env.KV.delete(failKey);
-						}
-
-						// Auto-resolve active incidents
-						const active = activeByService.get(svc.name);
-						if (active) {
-							await updateIncident(env.DB, active.id, {
-								status: "resolved",
-								resolved_at: Math.floor(Date.now() / 1000),
-							});
-							await addIncidentUpdate(env.DB, active.id, "resolved", "Service recovered automatically");
-						}
-					}
 				});
 		});
 
